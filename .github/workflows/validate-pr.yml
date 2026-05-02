@@ -1,0 +1,83 @@
+name: validate-pr
+on:
+  pull_request:
+    paths:
+      - "techniques/**"
+      - "payloads/**"
+      - "pitfalls/**"
+      - "methodologies/**"
+      - "oob/**"
+
+jobs:
+  anonymize-validate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout PR
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Fetch fenrir-harness anonymizer
+        run: |
+          curl -fsSL -o anonymize.py \
+            https://raw.githubusercontent.com/m4xx101/fenrir-harness/main/fenrir-harness/source/scripts/anonymize.py
+          test -f anonymize.py
+
+      - name: Validate every changed entry has clean anonymizer output
+        run: |
+          set -e
+          changed=$(git diff --name-only --diff-filter=AM origin/main HEAD -- techniques/ payloads/ pitfalls/ methodologies/ oob/ 2>/dev/null || git ls-files techniques/ payloads/ pitfalls/ methodologies/ oob/)
+          if [ -z "$changed" ]; then
+            echo "No entries changed; nothing to validate."
+            exit 0
+          fi
+          fail=0
+          for f in $changed; do
+            if [ -f "$f" ]; then
+              echo "::group::validate $f"
+              if ! python anonymize.py validate "$f"; then
+                echo "::error file=$f::anonymize.py rejected $f"
+                fail=1
+              fi
+              echo "::endgroup::"
+            fi
+          done
+          if [ $fail -ne 0 ]; then
+            echo "::error::one or more entries failed anonymizer validation"
+            exit 1
+          fi
+          echo "All changed entries passed anonymizer validation."
+
+  schema-validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate frontmatter schema
+        shell: bash
+        run: |
+          set -e
+          fail=0
+          for f in $(find techniques payloads pitfalls methodologies oob -name '*.md' 2>/dev/null); do
+            # Quick schema sniff: must start with ---, must contain `type:`, must contain `provenance: community`.
+            if ! head -1 "$f" | grep -q "^---$"; then
+              echo "::error file=$f::missing frontmatter"
+              fail=1
+              continue
+            fi
+            if ! grep -q "^type:" "$f"; then
+              echo "::error file=$f::missing required field 'type'"
+              fail=1
+            fi
+            if ! grep -qE "^provenance:\s*community$" "$f"; then
+              echo "::error file=$f::provenance must be 'community'"
+              fail=1
+            fi
+          done
+          if [ $fail -ne 0 ]; then
+            exit 1
+          fi
+          echo "All entries have valid v1.0 frontmatter shape + provenance: community."
